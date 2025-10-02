@@ -1,103 +1,306 @@
-import Image from "next/image";
+'use client'
+
+import { useState, useMemo, useEffect } from 'react'
+import Link from 'next/link'
+import { useAuth } from '@/lib/auth-context'
+import { createClient } from '@/lib/supabase/client'
+import { getWebsites, getUserLikes, likeWebsite, unlikeWebsite } from '@/lib/supabase/queries'
+import { Header } from '@/components/header'
+import { WebsiteGrid } from '@/components/website-grid'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { mockWebsites } from '@/lib/mock-data'
+import { Website, CATEGORIES } from '@/types/database.types'
+import { Sparkles, TrendingUp, Clock } from 'lucide-react'
+import { toast } from 'sonner'
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const { user } = useAuth()
+  const supabase = createClient()
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  const [searchQuery, setSearchQuery] = useState('')
+  const [selectedCategory, setSelectedCategory] = useState<string>('all')
+  const [sortBy, setSortBy] = useState<'latest' | 'popular' | 'views'>('latest')
+  const [likedWebsites, setLikedWebsites] = useState<Set<string>>(new Set())
+  const [websites, setWebsites] = useState<Website[]>(mockWebsites)
+  const [loading, setLoading] = useState(false)
+  const [useSupabase, setUseSupabase] = useState(false)
+
+  // Supabase 연결 확인 및 데이터 로드
+  useEffect(() => {
+    const checkSupabaseAndLoadData = async () => {
+      try {
+        // Supabase 연결 테스트
+        const { data, error } = await supabase.from('websites').select('count')
+
+        if (!error && data !== null) {
+          setUseSupabase(true)
+          await loadWebsites()
+          if (user) {
+            await loadUserLikes()
+          }
+        }
+      } catch (error) {
+        // Supabase 연결 실패 시 mock 데이터 사용
+        console.log('Using mock data (Supabase not connected)')
+        setUseSupabase(false)
+      }
+    }
+
+    checkSupabaseAndLoadData()
+  }, [])
+
+  useEffect(() => {
+    if (useSupabase && user) {
+      loadUserLikes()
+    }
+  }, [user, useSupabase])
+
+  const loadWebsites = async () => {
+    try {
+      setLoading(true)
+      const data = await getWebsites(supabase, {
+        category: selectedCategory === 'all' ? undefined : selectedCategory,
+        search: searchQuery || undefined,
+        sortBy,
+      })
+      setWebsites(data)
+    } catch (error: any) {
+      console.error('Error loading websites:', error)
+      toast.error('Failed to load websites')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const loadUserLikes = async () => {
+    try {
+      const likes = await getUserLikes(supabase, user!.id)
+      setLikedWebsites(likes)
+    } catch (error) {
+      console.error('Error loading likes:', error)
+    }
+  }
+
+  useEffect(() => {
+    if (useSupabase) {
+      loadWebsites()
+    }
+  }, [selectedCategory, sortBy, useSupabase])
+
+  const handleSearch = (query: string) => {
+    setSearchQuery(query)
+    if (useSupabase) {
+      const timeoutId = setTimeout(() => {
+        loadWebsites()
+      }, 500)
+      return () => clearTimeout(timeoutId)
+    }
+  }
+
+  const handleLike = async (websiteId: string) => {
+    if (!user) {
+      toast.error('좋아요를 누르려면 로그인이 필요합니다')
+      return
+    }
+
+    const isLiked = likedWebsites.has(websiteId)
+
+    // Optimistic update
+    setLikedWebsites((prev) => {
+      const newSet = new Set(prev)
+      if (isLiked) {
+        newSet.delete(websiteId)
+      } else {
+        newSet.add(websiteId)
+      }
+      return newSet
+    })
+
+    if (useSupabase) {
+      try {
+        if (isLiked) {
+          await unlikeWebsite(supabase, websiteId, user.id)
+        } else {
+          await likeWebsite(supabase, websiteId, user.id)
+        }
+      } catch (error: any) {
+        console.error('Error liking website:', error)
+        toast.error('좋아요 업데이트에 실패했습니다')
+        // Revert optimistic update
+        setLikedWebsites((prev) => {
+          const newSet = new Set(prev)
+          if (isLiked) {
+            newSet.add(websiteId)
+          } else {
+            newSet.delete(websiteId)
+          }
+          return newSet
+        })
+      }
+    }
+  }
+
+  const filteredAndSortedWebsites = useMemo(() => {
+    if (useSupabase) {
+      return websites
+    }
+
+    // Mock 데이터 필터링
+    let filtered = mockWebsites
+
+    if (searchQuery) {
+      filtered = filtered.filter(
+        (website) =>
+          website.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          website.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          website.tags.some((tag) =>
+            tag.toLowerCase().includes(searchQuery.toLowerCase())
+          )
+      )
+    }
+
+    if (selectedCategory !== 'all') {
+      filtered = filtered.filter(
+        (website) => website.category === selectedCategory
+      )
+    }
+
+    const sorted = [...filtered].sort((a, b) => {
+      switch (sortBy) {
+        case 'popular':
+          return b.likes_count - a.likes_count
+        case 'views':
+          return b.views_count - a.views_count
+        case 'latest':
+        default:
+          return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      }
+    })
+
+    return sorted
+  }, [searchQuery, selectedCategory, sortBy, websites, useSupabase])
+
+  return (
+    <div className="min-h-screen bg-background">
+      <Header onSearch={handleSearch} />
+
+      {/* Hero Section */}
+      <section className="border-b bg-gradient-to-b from-muted/50 to-background">
+        <div className="container px-4 py-16 md:py-24">
+          <div className="mx-auto max-w-3xl text-center space-y-6">
+            <h1 className="text-4xl font-bold tracking-tight sm:text-5xl md:text-6xl leading-relaxed">
+              경상북도교육청
+              <span className="block text-primary mt-4">K-Edu-Market</span>
+            </h1>
+            <div className="flex flex-col sm:flex-row gap-4 justify-center">
+              <Button size="lg" asChild>
+                <Link href="/submit">
+                  <Sparkles className="mr-2 h-5 w-5" />
+                  사이트 등록하기
+                </Link>
+              </Button>
+              <Button size="lg" variant="outline" asChild>
+                <a href="#gallery">사이트 둘러보기</a>
+              </Button>
+            </div>
+            {!useSupabase && (
+              <p className="text-sm text-yellow-600 dark:text-yellow-500">
+                데모 모드: 샘플 데이터를 사용 중입니다. Supabase를 설정하면 전체 기능을 사용할 수 있습니다.
+              </p>
+            )}
+          </div>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
+      </section>
+
+      {/* Gallery Section */}
+      <section id="gallery" className="container px-4 py-12">
+        {/* Filters */}
+        <div className="mb-8 space-y-4">
+          <div className="flex flex-col md:flex-row gap-4 items-stretch md:items-center">
+            {/* Category Tabs */}
+            <Tabs value={selectedCategory} onValueChange={setSelectedCategory} className="flex-1">
+              <TabsList className="w-full inline-flex flex-wrap h-auto gap-2 p-2">
+                <TabsTrigger value="all">전체</TabsTrigger>
+                {CATEGORIES.map((category) => (
+                  <TabsTrigger key={category} value={category}>
+                    {category}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+
+            {/* Sort Select */}
+            <Select value={sortBy} onValueChange={(value: any) => setSortBy(value)}>
+              <SelectTrigger className="w-full md:w-[160px]">
+                <SelectValue placeholder="정렬" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="latest">
+                  <div className="flex items-center">
+                    <Clock className="mr-2 h-4 w-4" />
+                    최신순
+                  </div>
+                </SelectItem>
+                <SelectItem value="popular">
+                  <div className="flex items-center">
+                    <TrendingUp className="mr-2 h-4 w-4" />
+                    인기순
+                  </div>
+                </SelectItem>
+                <SelectItem value="views">
+                  <div className="flex items-center">
+                    <TrendingUp className="mr-2 h-4 w-4" />
+                    조회순
+                  </div>
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {/* Results Count */}
+          <div className="text-sm text-muted-foreground">
+            총 {filteredAndSortedWebsites.length}개의 사이트
+          </div>
+        </div>
+
+        {/* Website Grid */}
+        <WebsiteGrid
+          websites={filteredAndSortedWebsites}
+          loading={loading}
+          onLike={handleLike}
+          likedWebsites={likedWebsites}
+        />
+      </section>
+
+      {/* Footer */}
+      <footer className="border-t py-8 mt-16">
+        <div className="container px-4">
+          <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+            <p className="text-sm text-muted-foreground">
+              © 2025 경상북도교육청 K-Edu-Market
+            </p>
+            <div className="flex gap-6 text-sm text-muted-foreground">
+              <a href="#" className="hover:text-foreground transition-colors">
+                소개
+              </a>
+              <a href="#" className="hover:text-foreground transition-colors">
+                개인정보처리방침
+              </a>
+              <a href="#" className="hover:text-foreground transition-colors">
+                이용약관
+              </a>
+            </div>
+          </div>
+        </div>
       </footer>
     </div>
-  );
+  )
 }
